@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(make help)",
+      "Bash(make test:*)",
+      "Bash(make test-gateway:*)",
+      "Bash(make test-db:*)",
+      "Bash(make test-speech:*)",
+      "Bash(make test-web:*)",
+      "Bash(make lint:*)",
+      "Bash(make ps:*)",
+      "Bash(uv run pytest:*)",
+      "Bash(uv run ruff check:*)",
+      "Bash(uv run ruff format:*)",
+      "Bash(uv run mypy:*)",
+      "Bash(uv sync:*)",
+      "Bash(npx tsc --noEmit:*)",
+      "Bash(npm run lint:*)",
+      "Bash(npm run build:*)",
+      "Bash(docker compose -f docker-compose-dev.yml ps:*)",
+      "Bash(docker compose -f docker-compose-dev.yml logs:*)",
+      "Bash(docker compose -f docker-compose-dev.yml config:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)"
+    ],
+    "ask": [
+      "Bash(git push:*)",
+      "Bash(git commit:*)",
+      "Bash(docker compose -f docker-compose.yml:*)",
+      "Bash(make prod-up:*)",
+      "Bash(make prod-down:*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*.local)",
+      "Read(./apps/*/.env)",
+      "Read(./apps/web/.env.local)",
+      "Read(./database/.env)",
+      "Read(./infrastructure/pbx/custom/*.conf)",
+      "Bash(docker compose * down -v:*)",
+      "Bash(docker volume rm:*)"
+    ]
+  },
+  "env": {
+    "NEXT_TELEMETRY_DISABLED": "1",
+    "UV_NO_PROGRESS": "1"
+  },
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/hooks/vexp-hint.sh\" || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/hooks/vexp-subagent.sh\" || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/hooks/vexp-restore.sh\" || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|PowerShell|Grep|Glob",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/hooks/vexp-search-hint.sh\" || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

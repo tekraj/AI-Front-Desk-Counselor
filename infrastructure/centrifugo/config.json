@@ -1,0 +1,55 @@
+{
+  "log": { "level": "info" },
+  "http_server": { "port": 8000 },
+  "health": { "enabled": true },
+  "engine": {
+    "type": "redis",
+    "redis": { "address": ["redis://redis:6379"], "prefix": "centrifugo" }
+  },
+  "client": {
+    "allowed_origins": ["http://localhost:3000"],
+    "token": { "hmac_secret_key": "" }
+  },
+  "http_api": { "key": "" },
+  "channel": {
+    "namespaces": [
+      {
+        "name": "dashboard",
+        "history_size": 20,
+        "history_ttl": "300s",
+        "force_recovery": true
+      },
+      {
+        "name": "chat",
+        "presence": true,
+        "join_leave": true,
+        "history_size": 100,
+        "history_ttl": "3600s",
+        "force_recovery": true
+      },
+      {
+        "name": "calls",
+        "history_size": 50,
+        "history_ttl": "600s",
+        "force_recovery": true
+      },
+      {
+        "name": "monitor",
+        "history_size": 200,
+        "history_ttl": "600s",
+        "force_recovery": true
+      },
+      {
+        "name": "agents",
+        "history_size": 50,
+        "history_ttl": "600s"
+      },
+      {
+        "name": "user",
+        "history_size": 20,
+        "history_ttl": "300s"
+      }
+    ]
+  },
+  "admin": { "enabled": false }
+}

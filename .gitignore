@@ -221,3 +221,57 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# LaTeX build artifacts
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.lof
+*.log
+*.lot
+*.out
+*.run.xml
+*.synctex.gz
+*.toc
+_minted*/
+texput.log
+
+# =============================================================================
+# FrontDesk platform
+# =============================================================================
+# The Python template above ignores "lib/"; the Next.js app keeps source there.
+!apps/web/lib/
+!apps/web/lib/**
+
+# Environment files (examples are committed)
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Runtime data written by the apps when run on the host
+apps/api-gateway/storage/
+apps/api-gateway/recordings/
+apps/speech/models-cache/
+storage/
+recordings/
+models-cache/
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+
+# Claude Code: personal files
+CLAUDE.local.md
+.claude/settings.local.json
+
+# Site-specific Asterisk overrides (may contain trunk credentials)
+infrastructure/pbx/custom/*.conf
+data/

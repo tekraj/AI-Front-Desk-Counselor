@@ -1,0 +1,85 @@
+{
+	email {$ACME_EMAIL}
+	default_sni {$LAN_IP:192.168.1.10}
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+http://localhost {
+	encode zstd gzip
+
+	header {
+		-Server
+	}
+
+	@internal path /api/v1/internal /api/v1/internal/*
+	respond @internal "Not found" 404
+
+	handle /api/* {
+		reverse_proxy api-gateway:8000 {
+			header_up X-Request-ID {http.request.uuid}
+		}
+	}
+
+	handle /health/* {
+		reverse_proxy api-gateway:8000
+	}
+
+	handle /connection/* {
+		reverse_proxy centrifugo:8000
+	}
+
+	handle /ws {
+		reverse_proxy asterisk:8088
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}
+
+{$SITE_DOMAIN:localhost}, {$LAN_IP:192.168.1.10} {
+	tls internal
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	@internal path /api/v1/internal /api/v1/internal/*
+	respond @internal "Not found" 404
+
+	handle /api/* {
+		reverse_proxy api-gateway:8000 {
+			header_up X-Request-ID {http.request.uuid}
+		}
+	}
+
+	handle /health/* {
+		reverse_proxy api-gateway:8000
+	}
+
+	handle /connection/* {
+		reverse_proxy centrifugo:8000
+	}
+
+	handle /ws {
+		reverse_proxy asterisk:8088
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

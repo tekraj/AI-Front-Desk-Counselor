@@ -1,0 +1,285 @@
+# =============================================================================
+# Local LAN / WSL2 stack: everything behind Caddy on local HTTPS/WSS.
+#
+#   cp .env.example .env && ./scripts/generate-secrets.sh
+#   # Set LAN_IP (your Windows Wi-Fi IPv4 from ipconfig), SITE_DOMAIN (e.g. pbx.lan),
+#   # PBX_LOCAL_NET (include your LAN subnet, e.g. 172.29.0.0/16,192.168.1.0/24).
+#   mkdir -p data/{postgres-data,redis-data,asterisk-data,recordings,mailpit-data,storage,speech-models,caddy-data,caddy-config}
+#   docker compose config --quiet && docker compose up -d --build
+#
+# Only Caddy (80/443) and the PBX (SIP + RTP) are published on the host.
+# Databases, Redis, Centrifugo's API and ARI stay on the private network.
+# =============================================================================
+name: frontdesk
+
+x-restart: &restart
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "5"}
+
+services:
+  # ------------------------------------------------------------ infrastructure
+  postgres:
+    <<: *restart
+    image: pgvector/pgvector:pg17
+    env_file:
+      - .env
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infrastructure/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [backend]
+
+  redis:
+    <<: *restart
+    image: redis:7.4-alpine
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    volumes:
+      - redis-data:/data
+      - ./infrastructure/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    networks: [backend]
+
+  centrifugo:
+    <<: *restart
+    image: centrifugo/centrifugo:v6
+    command: ["centrifugo", "--config", "/centrifugo/config.json"]
+    env_file:
+      - .env
+    environment:
+      CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY: ${CENTRIFUGO_TOKEN_HMAC_SECRET:?set CENTRIFUGO_TOKEN_HMAC_SECRET}
+      CENTRIFUGO_HTTP_API_KEY: ${CENTRIFUGO_API_KEY:?set CENTRIFUGO_API_KEY}
+      CENTRIFUGO_CLIENT_ALLOWED_ORIGINS: ${CENTRIFUGO_ALLOWED_ORIGINS:-https://${SITE_DOMAIN:?set SITE_DOMAIN}}
+      CENTRIFUGO_ENGINE_REDIS_ADDRESS: redis://redis:6379
+    volumes:
+      - ./infrastructure/centrifugo/config.json:/centrifugo/config.json:ro
+    depends_on:
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8000/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 10
+    networks: [backend]
+
+  asterisk:
+    <<: *restart
+    build: ./infrastructure/pbx
+    image: frontdesk/pbx:latest
+    env_file:
+      - .env
+    ports:
+      - "${PBX_SIP_PORT:-5060}:5060/udp"
+      - "${PBX_SIP_PORT:-5060}:5060/tcp"
+      - "${PBX_RTP_START:-10000}-${PBX_RTP_END:-10099}:${PBX_RTP_START:-10000}-${PBX_RTP_END:-10099}/udp"
+    volumes:
+      - asterisk-data:/var/lib/asterisk
+      - recordings:/var/spool/asterisk/monitor
+      - ./infrastructure/pbx/custom:/etc/asterisk-custom:ro
+    networks:
+      backend:
+        ipv4_address: 172.29.0.10
+
+  mailpit:
+    <<: *restart
+    image: axllent/mailpit:latest
+    env_file:
+      - .env
+    ports: ["127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"]
+    volumes:
+      - mailpit-data:/data
+    networks: [backend]
+
+  # ---------------------------------------------------------------- apps
+  migrate:
+    build: {context: ., dockerfile: apps/api-gateway/Dockerfile, target: prod}
+    image: frontdesk/api-gateway:latest
+    working_dir: /app/database
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        alembic upgrade head
+        cd /app/apps/api-gateway
+        python -m app.cli seed-admin
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
+    depends_on:
+      postgres: {condition: service_healthy}
+    networks: [backend]
+
+  api-gateway:
+    <<: *restart
+    image: frontdesk/api-gateway:latest
+    ports:
+      - "${API_PORT:-8000}:8000"
+    env_file:
+      - .env
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_JSON: "true"
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY}
+      FIELD_ENCRYPTION_KEY: ${FIELD_ENCRYPTION_KEY:?set FIELD_ENCRYPTION_KEY}
+      SERVICE_API_KEYS: ${SERVICE_API_KEYS:-}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
+      REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+      REFRESH_COOKIE_SECURE: "true"
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://${SITE_DOMAIN}}
+      PUBLIC_CHAT_ALLOWED_ORIGINS: ${PUBLIC_CHAT_ALLOWED_ORIGINS:-https://${SITE_DOMAIN},${PUBLIC_CHAT_EXTRA_ORIGINS:-}}
+      DOCS_ENABLED: ${DOCS_ENABLED:-false}
+      MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-25}
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
+      REDIS_URL: ${REDIS_URL:?set REDIS_URL in .env}
+      STORAGE_DIR: ${STORAGE_DIR:?set STORAGE_DIR in .env}
+      RECORDINGS_DIR: ${RECORDINGS_DIR:?set RECORDINGS_DIR in .env}
+      CENTRIFUGO_API_URL: ${CENTRIFUGO_API_URL:?set CENTRIFUGO_API_URL in .env}
+      CENTRIFUGO_API_KEY: ${CENTRIFUGO_API_KEY}
+      CENTRIFUGO_TOKEN_HMAC_SECRET: ${CENTRIFUGO_TOKEN_HMAC_SECRET}
+      CENTRIFUGO_PUBLIC_URL: wss://${SITE_DOMAIN}/connection/websocket
+      TELEPHONY_ENABLED: "true"
+      ARI_URL: ${ARI_URL:?set ARI_URL in .env}
+      ARI_USERNAME: ${ARI_USERNAME:-frontdesk}
+      ARI_PASSWORD: ${ARI_PASSWORD}
+      SIP_WS_URL: wss://${SITE_DOMAIN}/ws
+      SIP_DOMAIN: ${SITE_DOMAIN}
+      SIP_ICE_SERVERS: ${SIP_ICE_SERVERS:-}
+      TELEPHONY_BLOCKED_PREFIXES: ${TELEPHONY_BLOCKED_PREFIXES:-100,101,102,103,104,112,911,00,1098}
+      TELEPHONY_ALLOWLIST_ENABLED: ${TELEPHONY_ALLOWLIST_ENABLED:-false}
+      TELEPHONY_ALLOWLIST: ${TELEPHONY_ALLOWLIST:-}
+      TELEPHONY_INBOUND_ROUTE: ${TELEPHONY_INBOUND_ROUTE:-operators}
+      TELEPHONY_STATIC_TRUNK: ${TELEPHONY_STATIC_TRUNK:-}
+      SPEECH_SERVICE_URL: ${SPEECH_SERVICE_URL:?set SPEECH_SERVICE_URL in .env}
+      SPEECH_SERVICE_API_KEY: ${SPEECH_SERVICE_API_KEY:?set SPEECH_SERVICE_API_KEY}
+      FIRST_ADMIN_EMAIL: ${FIRST_ADMIN_EMAIL:-}
+      FIRST_ADMIN_PASSWORD: ${FIRST_ADMIN_PASSWORD:-}
+      FIRST_ADMIN_NAME: ${FIRST_ADMIN_NAME:-System Administrator}
+    volumes:
+      - storage:/data/storage
+      - recordings:/data/recordings:ro
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+      centrifugo: {condition: service_healthy}
+      asterisk: {condition: service_started}
+    networks: [backend]
+
+
+
+  web:
+    <<: *restart
+    build:
+      context: ./apps/web
+      target: prod
+      args: {NEXT_PUBLIC_API_URL: ""}
+    image: frontdesk/web:latest
+    env_file:
+      - .env
+    depends_on: [api-gateway]
+    networks: [backend]
+
+  speech:
+    <<: *restart
+    build: {context: ./apps/speech, target: prod}
+    image: frontdesk/speech:latest
+    env_file:
+      - .env
+    volumes:
+      - speech-models:/models
+    deploy:
+      resources:
+        limits: {cpus: "${SPEECH_CPU_LIMIT:-2}", memory: 3g}
+    networks: [backend]
+
+  caddy:
+    <<: *restart
+    image: caddy:2-alpine
+    env_file:
+      - .env
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
+    volumes:
+      - ./infrastructure/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [web, api-gateway, centrifugo]
+    networks: [backend]
+
+networks:
+  backend:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.29.0.0/16
+
+volumes:
+  postgres-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${PWD}/data/postgres-data
+  redis-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${PWD}/data/redis-data
+  asterisk-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${PWD}/data/asterisk-data
+  recordings:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${PWD}/data/recordings
+  mailpit-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${PWD}/data/mailpit-data
+  storage:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${PWD}/data/storage
+  speech-models:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${PWD}/data/speech-models
+  caddy-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${PWD}/data/caddy-data
+  caddy-config:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${PWD}/data/caddy-config

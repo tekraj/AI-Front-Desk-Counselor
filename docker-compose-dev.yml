@@ -1,0 +1,245 @@
+# =============================================================================
+# Development stack.
+#
+#   Infrastructure only (run apps on the host with hot reload):
+#     docker compose -f docker-compose-dev.yml up -d
+#
+#   Everything in Docker (apps bind-mounted with hot reload):
+#     docker compose -f docker-compose-dev.yml --profile apps up -d --build
+# =============================================================================
+name: frontdesk-dev
+
+x-gateway-env: &gateway-env
+  ENVIRONMENT: development
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  LOG_JSON: "false"
+  SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+  FIELD_ENCRYPTION_KEY: ${FIELD_ENCRYPTION_KEY:?set FIELD_ENCRYPTION_KEY in .env}
+  SERVICE_API_KEYS: ${SERVICE_API_KEYS:-}
+  ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
+  REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+  PUBLIC_CHAT_ALLOWED_ORIGINS: ${PUBLIC_CHAT_ALLOWED_ORIGINS:-http://localhost:3000}
+  MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-25}
+  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-frontdesk}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-frontdesk}
+  REDIS_URL: redis://redis:6379/0
+  STORAGE_DIR: /data/storage
+  RECORDINGS_DIR: /data/recordings
+  CENTRIFUGO_API_URL: http://centrifugo:8000/api
+  CENTRIFUGO_API_KEY: ${CENTRIFUGO_API_KEY:?set CENTRIFUGO_API_KEY}
+  CENTRIFUGO_TOKEN_HMAC_SECRET: ${CENTRIFUGO_TOKEN_HMAC_SECRET:?set CENTRIFUGO_TOKEN_HMAC_SECRET}
+  CENTRIFUGO_PUBLIC_URL: ws://localhost:${CENTRIFUGO_PORT:-8100}/connection/websocket
+  TELEPHONY_ENABLED: "true"
+  ARI_URL: http://asterisk:8088/ari
+  ARI_USERNAME: ${ARI_USERNAME:-frontdesk}
+  ARI_PASSWORD: ${ARI_PASSWORD:?set ARI_PASSWORD}
+  SIP_WS_URL: ${SIP_WS_URL:-ws://localhost:8088/ws}
+  SIP_DOMAIN: ${SIP_DOMAIN:-localhost}
+  SIP_ICE_SERVERS: ${SIP_ICE_SERVERS:-stun:stun.l.google.com:19302}
+  TELEPHONY_BLOCKED_PREFIXES: ${TELEPHONY_BLOCKED_PREFIXES:-100,101,102,103,104,112,911,00,1098}
+  TELEPHONY_ALLOWLIST_ENABLED: ${TELEPHONY_ALLOWLIST_ENABLED:-false}
+  TELEPHONY_ALLOWLIST: ${TELEPHONY_ALLOWLIST:-}
+  TELEPHONY_INBOUND_ROUTE: ${TELEPHONY_INBOUND_ROUTE:-operators}
+  TELEPHONY_STATIC_TRUNK: ${TELEPHONY_STATIC_TRUNK:-}
+  SPEECH_SERVICE_URL: http://speech:8000
+  SPEECH_SERVICE_API_KEY: ${SPEECH_SERVICE_API_KEY:-}
+  FIRST_ADMIN_EMAIL: ${FIRST_ADMIN_EMAIL:-}
+  FIRST_ADMIN_PASSWORD: ${FIRST_ADMIN_PASSWORD:-}
+  FIRST_ADMIN_NAME: ${FIRST_ADMIN_NAME:-System Administrator}
+
+services:
+  # ------------------------------------------------------------ infrastructure
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-frontdesk}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-frontdesk}
+    ports: ["${POSTGRES_PORT:-5432}:5432"]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infrastructure/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [frontdesk]
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    ports: ["${REDIS_PORT:-6379}:6379"]
+    volumes:
+      - redis-data:/data
+      - ./infrastructure/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [frontdesk]
+
+  centrifugo:
+    image: centrifugo/centrifugo:v6
+    restart: unless-stopped
+    command: ["centrifugo", "--config", "/centrifugo/config.json"]
+    environment:
+      CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY: ${CENTRIFUGO_TOKEN_HMAC_SECRET:?set CENTRIFUGO_TOKEN_HMAC_SECRET}
+      CENTRIFUGO_HTTP_API_KEY: ${CENTRIFUGO_API_KEY:?set CENTRIFUGO_API_KEY}
+      CENTRIFUGO_CLIENT_ALLOWED_ORIGINS: ${CENTRIFUGO_ALLOWED_ORIGINS:-http://localhost:3000}
+      CENTRIFUGO_ENGINE_REDIS_ADDRESS: redis://redis:6379
+    ports: ["${CENTRIFUGO_PORT:-8100}:8000"]
+    volumes:
+      - ./infrastructure/centrifugo/config.json:/centrifugo/config.json:ro
+    depends_on:
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8000/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    networks: [frontdesk]
+
+  asterisk:
+    build: ./infrastructure/pbx
+    image: frontdesk/pbx:dev
+    restart: unless-stopped
+    environment:
+      ARI_USERNAME: ${ARI_USERNAME:-frontdesk}
+      ARI_PASSWORD: ${ARI_PASSWORD:?set ARI_PASSWORD}
+      ARI_APP: frontdesk
+      PBX_RTP_START: ${PBX_RTP_START:-10000}
+      PBX_RTP_END: ${PBX_RTP_END:-10099}
+      PBX_EXTERNAL_IP: ${PBX_EXTERNAL_IP:-}
+      PBX_LOCAL_NET: 172.28.0.0/16
+      PBX_CONTAINER_IP: 172.28.0.10
+      PBX_ICE_ADVERTISED_IP: ${PBX_ICE_ADVERTISED_IP:-127.0.0.1}
+      PBX_RECORD_CALLS: ${PBX_RECORD_CALLS:-no}
+      PBX_RING_TIMEOUT: ${PBX_RING_TIMEOUT:-30}
+      PBX_HTTP_ALLOWED_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      DONGLE_ENABLED: ${DONGLE_ENABLED:-no}
+      DONGLE_IMEI: ${DONGLE_IMEI:-}
+    ports:
+      - "${PBX_SIP_PORT:-5060}:5060/udp"
+      - "${PBX_SIP_PORT:-5060}:5060/tcp"
+      - "${PBX_HTTP_PORT:-8088}:8088"
+      - "${PBX_RTP_START:-10000}-${PBX_RTP_END:-10099}:${PBX_RTP_START:-10000}-${PBX_RTP_END:-10099}/udp"
+    volumes:
+      - asterisk-data:/var/lib/asterisk
+      - recordings:/var/spool/asterisk/monitor
+      - ./infrastructure/pbx/custom:/etc/asterisk-custom:ro
+    networks:
+      frontdesk:
+        ipv4_address: 172.28.0.10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    environment:
+      MP_MAX_MESSAGES: 5000
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+    ports:
+      - "${MAILPIT_UI_PORT:-8025}:8025"
+      - "${MAILPIT_SMTP_PORT:-1025}:1025"
+    volumes: [mailpit-data:/data]
+    networks: [frontdesk]
+
+  # --------------------------------------------- applications (profile: apps)
+  migrate:
+    profiles: ["apps"]
+    build: {context: ., dockerfile: apps/api-gateway/Dockerfile, target: dev}
+    image: frontdesk/api-gateway:dev
+    working_dir: /app/database
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-frontdesk}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-frontdesk}
+    volumes: [./database:/app/database]
+    depends_on:
+      postgres: {condition: service_healthy}
+    networks: [frontdesk]
+
+  api-gateway:
+    profiles: ["apps"]
+    image: frontdesk/api-gateway:dev
+    restart: unless-stopped
+    environment: *gateway-env
+    ports: ["${API_PORT:-8000}:8000"]
+    volumes:
+      - ./apps/api-gateway/app:/app/apps/api-gateway/app
+      - ./database:/app/database
+      - storage:/data/storage
+      - recordings:/data/recordings:ro
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+      centrifugo: {condition: service_started}
+      asterisk: {condition: service_started}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks: [frontdesk]
+
+  speech:
+    profiles: ["apps"]
+    build: {context: ./apps/speech, target: dev}
+    image: frontdesk/speech:dev
+    restart: unless-stopped
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      STT_PROVIDER: ${STT_PROVIDER:-faster_whisper}
+      WHISPER_MODEL: ${WHISPER_MODEL:-base.en}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
+      TTS_PROVIDER: ${TTS_PROVIDER:-kokoro}
+      KOKORO_VOICE: ${KOKORO_VOICE:-af_heart}
+      DEEPGRAM_TTS_MODEL: ${DEEPGRAM_TTS_MODEL:-aura-2-thalia-en}
+      PRELOAD_MODELS: ${SPEECH_PRELOAD_MODELS:-false}
+      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      API_KEY: ${SPEECH_SERVICE_API_KEY:-}
+      MODELS_DIR: /models
+    ports: ["${SPEECH_PORT:-8200}:8000"]
+    volumes:
+      - ./apps/speech/app:/app/app
+      - speech-models:/models
+    networks: [frontdesk]
+
+  web:
+    profiles: ["apps"]
+    build: {context: ./apps/web, target: dev}
+    image: frontdesk/web:dev
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:${API_PORT:-8000}
+      NEXT_TELEMETRY_DISABLED: "1"
+      WATCHPACK_POLLING: "true"
+    ports: ["${WEB_PORT:-3000}:3000"]
+    volumes:
+      - ./apps/web:/app
+      - web-node-modules:/app/node_modules
+      - web-next:/app/.next
+    depends_on: [api-gateway]
+    networks: [frontdesk]
+
+networks:
+  frontdesk:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
+
+volumes:
+  postgres-data:
+  redis-data:
+  asterisk-data:
+  recordings:
+  mailpit-data:
+  storage:
+  speech-models:
+  web-node-modules:
+  web-next:

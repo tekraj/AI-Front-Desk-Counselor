@@ -1,0 +1,15 @@
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+**/node_modules
+**/.next
+**/.env
+**/.env.local
+**/storage
+**/recordings
+**/models-cache
+docs/.latex-build
+docs/*.pdf
+.git

@@ -1,0 +1,9 @@
+# Gitignored files copied into new git worktrees (gitignore syntax), so a
+# worktree can run the stack and tests without re-creating local config.
+.env
+apps/api-gateway/.env
+apps/speech/.env
+apps/web/.env.local
+CLAUDE.local.md
+.claude/settings.local.json
+infrastructure/pbx/custom/*.conf

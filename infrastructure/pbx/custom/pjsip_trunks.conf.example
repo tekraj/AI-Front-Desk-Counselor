@@ -1,0 +1,47 @@
+; =============================================================================
+; Example ITSP (internet telephony provider) SIP trunk.
+; Copy to pjsip_trunks.conf in this directory, fill in the provider details,
+; then set TELEPHONY_STATIC_TRUNK=itsp in .env and restart asterisk + gateway.
+; The file is copied over the rendered config at container start. Real
+; *.conf files in this directory are git-ignored because they hold provider
+; credentials.
+; =============================================================================
+
+[itsp-reg]
+type = registration
+transport = transport-udp
+outbound_auth = itsp-auth
+server_uri = sip:sip.provider.example
+client_uri = sip:YOUR_ACCOUNT@sip.provider.example
+retry_interval = 60
+expiration = 300
+
+[itsp-auth]
+type = auth
+auth_type = userpass
+username = YOUR_ACCOUNT
+password = YOUR_PASSWORD
+
+[itsp]
+type = aor
+contact = sip:sip.provider.example
+
+[itsp]
+type = endpoint
+transport = transport-udp
+context = from-trunk          ; inbound calls go to the FrontDesk inbound flow
+disallow = all
+allow = ulaw,alaw,opus
+outbound_auth = itsp-auth
+aors = itsp
+from_user = YOUR_ACCOUNT
+from_domain = sip.provider.example
+direct_media = no
+rtp_symmetric = yes
+force_rport = yes
+rewrite_contact = yes
+
+[itsp-identify]
+type = identify
+endpoint = itsp
+match = sip.provider.example
